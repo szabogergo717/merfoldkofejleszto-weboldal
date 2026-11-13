@@ -497,6 +497,28 @@ function addWeeks(d,n){ const r = new Date(d); r.setDate(r.getDate()+n*7); retur
 /* Két időpont ugyanaz-e (másodperc-szintű eltérést tűrve). */
 function sameMoment(a,b){ return Math.abs(new Date(a).getTime() - new Date(b).getTime()) < 60000; }
 
+/* Adatbázis-hibák emberi nyelvre fordítása. A védelmek egy része
+   egyedi indexen bukik el, az pedig angol Postgres-üzenetet ad — azt
+   a felhasználó nem láthatja. A triggereink már magyarul üzennek,
+   azokat változatlanul átengedjük. */
+function hibaUzenet(error){
+  const m = (error && error.message) ? error.message : 'Ismeretlen hiba';
+  if(m.includes('bookings_egy_gyermek_egyszer')) return 'Ez a gyermek már szerepel ezen az alkalmon.';
+  if(m.includes('bookings_egy_felnott_egyszer')) return 'Erre az alkalomra már van saját jelentkezés.';
+  if(m.includes('waitlist_egy_gyermek_egyszer')) return 'Ez a gyermek már fent van ennek az alkalomnak a várólistáján.';
+  if(m.includes('waitlist_egy_felnott_egyszer')) return 'Már fent vagy ennek az alkalomnak a várólistáján.';
+  if(m.includes('packages_remaining_nemnegativ')) return 'Ezen a bérleten nincs több felhasználható alkalom.';
+  if(m.includes('slots_capacity_positive')) return 'A max létszám legalább 1 fő legyen.';
+  if(m.includes('profiles_billing_type_valid')) return 'Érvénytelen számlázási mód.';
+  // A saját triggereink üzenetei már magyarul vannak — ezeket átengedjük.
+  if(/már van|betelt|elmarad|nem lehet|csak adminisztrátori/.test(m)) return m;
+  if(m.includes('duplicate key')) return 'Ez a bejegyzés már szerepel a rendszerben.';
+  if(m.includes('violates foreign key')) return 'Ehhez még tartozik más adat a rendszerben, ezért most nem törölhető.';
+  if(m.includes('violates check constraint')) return 'A megadott érték nem érvényes.';
+  if(/permission denied|row-level security/i.test(m)) return 'Ehhez a művelethez nincs jogosultságod.';
+  return m;
+}
+
 /* Ütközésvizsgálat: egy terembe és egy terapeutához sem kerülhet két
    egyidejű (átfedő) óra. Ugyanezt az adatbázis is ellenőrzi — ez itt
    csak azért van, hogy a hibát előre, érthetően megmutassuk.
@@ -1125,7 +1147,7 @@ async function confirmAdminBooking(slotId, parentId, childId, forSelf){
     payment_method: payMethod, package_used: packageUsed, status: 'confirmed', for_self: !!forSelf,
   }));
   const { data, error } = await sb.from('bookings').insert(rows).select();
-  if(error){ toast('Hiba a foglaláskor: ' + error.message); return; }
+  if(error){ toast('Hiba a foglaláskor: ' + hibaUzenet(error)); return; }
   await removeFromWaitlist(parentId, forSelf ? null : childId, finalTargets.map(t=>t.id));
   closeModal();
   toast(finalTargets.length>1 ? `${finalTargets.length} időpont rögzítve.` : 'Foglalás rögzítve.');
@@ -1231,7 +1253,7 @@ async function confirmBooking(user, slotId){
     payment_method: payMethod, package_used: packageUsed, status: 'confirmed', for_self: forSelf,
   }));
   const { data, error } = await sb.from('bookings').insert(rows).select();
-  if(error){ toast('Hiba a foglaláskor: ' + error.message); return; }
+  if(error){ toast('Hiba a foglaláskor: ' + hibaUzenet(error)); return; }
   await removeFromWaitlist(user.id, childId, finalTargets.map(t=>t.id));
   closeModal();
   toast(finalTargets.length>1 ? `${finalTargets.length} időpont sikeresen lefoglalva!` : 'Foglalás megerősítve!');
@@ -1246,7 +1268,7 @@ async function confirmWaitlist(user, slotId){
   const service = serviceOf(s.serviceTypeId);
   const childId = service.forSelf ? null : document.getElementById('bookChild').value;
   const { error } = await sb.from('waitlist').insert({ slot_id: slotId, parent_id: user.id, child_id: childId });
-  if(error){ toast('Hiba a várólistára iratkozáskor: ' + error.message); return; }
+  if(error){ toast('Hiba a várólistára iratkozáskor: ' + hibaUzenet(error)); return; }
   closeModal();
   toast('Sikeresen feliratkoztál a várólistára — ha felszabadul a hely, admin kollégáink értesítenek.');
   await refreshDB();
@@ -1281,7 +1303,7 @@ async function leaveWaitlist(slotId, childId){
   let q = sb.from('waitlist').delete().eq('parent_id', user.id).eq('slot_id', slotId);
   if(childId) q = q.eq('child_id', childId);
   const { error } = await q;
-  if(error){ toast('Hiba: ' + error.message); return; }
+  if(error){ toast('Hiba: ' + hibaUzenet(error)); return; }
   toast('Leiratkoztál a várólistáról.'); await refreshDB(); boot();
 }
 
@@ -1420,7 +1442,7 @@ async function cancelBookingList(bookings){
     const { error } = await sb.from('bookings').update({
       status: 'cancelled', refund_note: tier.label, cancelled_at: new Date().toISOString(),
     }).eq('id', booking.id);
-    if(error){ toast('Hiba a lemondáskor: ' + error.message); continue; }
+    if(error){ toast('Hiba a lemondáskor: ' + hibaUzenet(error)); continue; }
     count++;
     if(booking.packageUsed && tier.refundPct===100){
       const own = db.packages.filter(p=>p.userId===booking.parentId);
@@ -1556,7 +1578,7 @@ function openOwnServiceModal(user, serviceId){
       price: parseInt(document.getElementById('oSvcPrice').value,10),
       package_eligible: document.getElementById('oSvcPackageEligible').checked,
     }).eq('id', serviceId);
-    if(error){ toast('Hiba: ' + error.message); return; }
+    if(error){ toast('Hiba: ' + hibaUzenet(error)); return; }
     closeModal(); toast('Foglalkozás frissítve.'); await refreshDB(); boot();
   });
 }
@@ -1782,10 +1804,10 @@ function openAssignModal(parentId){
       const existing = db.assignments.find(a=>a.parentId===parentId && a.therapistId===therId);
       if(b.checked && !existing){
         const { error } = await sb.from('therapist_clients').insert({ therapist_id: therId, parent_id: parentId });
-        if(error){ toast('Hiba: ' + error.message); return; }
+        if(error){ toast('Hiba: ' + hibaUzenet(error)); return; }
       } else if(!b.checked && existing){
         const { error } = await sb.from('therapist_clients').delete().eq('id', existing.id);
-        if(error){ toast('Hiba: ' + error.message); return; }
+        if(error){ toast('Hiba: ' + hibaUzenet(error)); return; }
       }
     }
     closeModal(); toast('Hozzárendelés mentve.'); await refreshDB(); boot();
@@ -1819,7 +1841,7 @@ function openEditChildModal(childId){
       name: document.getElementById('ecName').value.trim(),
       birth_date: document.getElementById('ecBirth').value,
     }).eq('id', childId);
-    if(error){ toast('Hiba: ' + error.message); return; }
+    if(error){ toast('Hiba: ' + hibaUzenet(error)); return; }
     closeModal(); toast('Gyermek adatai frissítve.'); await refreshDB(); boot();
   });
 }
@@ -1832,7 +1854,7 @@ async function deleteChild(childId){
   });
   if(hasUpcoming){ toast('Ennek a gyermeknek van jövőbeli foglalása — előbb azt mondd le, utána törölhető.'); return; }
   const { error } = await sb.from('children').delete().eq('id', childId);
-  if(error){ toast('Hiba a törléskor: ' + error.message); return; }
+  if(error){ toast('Hiba a törléskor: ' + hibaUzenet(error)); return; }
   toast('Gyermek törölve.'); await refreshDB(); boot();
 }
 
@@ -1854,7 +1876,7 @@ function openAddChildForParentModal(parentId){
       name: document.getElementById('acName').value.trim(),
       birth_date: document.getElementById('acBirth').value,
     });
-    if(error){ toast('Hiba: ' + error.message); return; }
+    if(error){ toast('Hiba: ' + hibaUzenet(error)); return; }
     closeModal(); toast('Gyermek hozzáadva.'); await refreshDB(); boot();
   });
 }
@@ -1891,7 +1913,7 @@ function openPackageModal(packageId){
       type, remaining, expires_at: expiryRaw ? new Date(expiryRaw + 'T23:59:59').toISOString() : null,
       price: parseInt(document.getElementById('pkgEditPrice').value,10) || 0,
     }).eq('id', packageId);
-    if(error){ toast('Hiba: ' + error.message); return; }
+    if(error){ toast('Hiba: ' + hibaUzenet(error)); return; }
     closeModal(); toast('Bérlet frissítve.'); await refreshDB(); boot();
   });
 }
@@ -1903,7 +1925,7 @@ async function deletePackage(packageId){
   if(used > 0 && !confirm(`Ebből a bérletből már ${used} alkalmat felhasználtak. A törlés nem mondja le a meglévő foglalásokat. Biztosan törlöd?`)) return;
   if(used === 0 && !confirm('Biztosan törlöd ezt a bérletet?')) return;
   const { error } = await sb.from('packages').delete().eq('id', packageId);
-  if(error){ toast('Hiba a törléskor: ' + error.message); return; }
+  if(error){ toast('Hiba a törléskor: ' + hibaUzenet(error)); return; }
   toast('Bérlet törölve.'); await refreshDB(); boot();
 }
 
@@ -2080,7 +2102,7 @@ async function deleteTherapist(therapistId){
   if(hasUpcoming){ toast('Ehhez a terapeutához vannak jövőbeli meghirdetett órák — előbb töröld vagy rendeld át azokat.'); return; }
   await sb.from('therapist_details').delete().eq('id', therapistId);
   const { error } = await sb.from('profiles').update({ role:'parent' }).eq('id', therapistId);
-  if(error){ toast('Hiba a törléskor: ' + error.message); return; }
+  if(error){ toast('Hiba a törléskor: ' + hibaUzenet(error)); return; }
   toast('Terapeuta törölve (a bejelentkezését a Supabase Dashboardon tudod véglegesen törölni).');
   await refreshDB(); boot();
 }
@@ -2134,7 +2156,7 @@ function openRoomModal(mode, roomId){
     const { error } = isEdit
       ? await sb.from('rooms').update(payload).eq('id', roomId)
       : await sb.from('rooms').insert(payload);
-    if(error){ toast('Hiba: ' + error.message); return; }
+    if(error){ toast('Hiba: ' + hibaUzenet(error)); return; }
     closeModal(); toast(isEdit?'Helyiség frissítve.':'Helyiség felvéve.');
     await refreshDB(); boot();
   });
@@ -2149,7 +2171,7 @@ async function deleteRoom(roomId){
   const hasUpcoming = db.slots.some(s=>s.roomId===roomId && new Date(s.date)>new Date());
   if(hasUpcoming){ toast('Ehhez a helyiséghez vannak jövőbeli meghirdetett órák — előbb töröld vagy helyezd át azokat.'); return; }
   const { error } = await sb.from('rooms').delete().eq('id', roomId);
-  if(error){ toast('Hiba a törléskor: ' + error.message); return; }
+  if(error){ toast('Hiba a törléskor: ' + hibaUzenet(error)); return; }
   toast('Helyiség törölve.'); await refreshDB(); boot();
 }
 
@@ -2203,7 +2225,7 @@ function openServiceModal(mode, serviceId){
     const { error } = isEdit
       ? await sb.from('service_types').update(payload).eq('id', serviceId)
       : await sb.from('service_types').insert(payload);
-    if(error){ toast('Hiba: ' + error.message); return; }
+    if(error){ toast('Hiba: ' + hibaUzenet(error)); return; }
     closeModal(); toast(isEdit?'Szolgáltatás frissítve.':'Szolgáltatás felvéve.');
     await refreshDB(); boot();
   });
@@ -2213,7 +2235,7 @@ async function deleteService(serviceId){
   const hasUpcoming = db.slots.some(s=>s.serviceTypeId===serviceId && new Date(s.date)>new Date());
   if(hasUpcoming){ toast('Ehhez a szolgáltatáshoz vannak jövőbeli meghirdetett órák — előbb töröld vagy módosítsd azokat.'); return; }
   const { error } = await sb.from('service_types').delete().eq('id', serviceId);
-  if(error){ toast('Hiba a törléskor: ' + error.message); return; }
+  if(error){ toast('Hiba a törléskor: ' + hibaUzenet(error)); return; }
   toast('Szolgáltatás törölve.'); await refreshDB(); boot();
 }
 
@@ -2297,7 +2319,7 @@ function openSlotCapacityModal(slotId){
     if(val < s.bookedCount){ toast(`Erre az alkalomra már ${s.bookedCount} fő van felvéve — előbb töröld a foglalás(oka)t.`); return; }
     const icon = document.getElementById('slotEditIconValue')?.value || null;
     const { error } = await sb.from('slots').update({ capacity: val, icon }).eq('id', s.id);
-    if(error){ toast('Hiba: ' + error.message); return; }
+    if(error){ toast('Hiba: ' + hibaUzenet(error)); return; }
     closeModal(); toast('Az alkalom módosítva.'); await refreshDB(); boot();
   });
 }
@@ -2318,7 +2340,7 @@ function attachViewHandlers(user, tab){
   root.querySelectorAll('[data-delete-slot]').forEach(btn=>{
     btn.addEventListener('click', async ()=>{
       const { error } = await sb.from('slots').delete().eq('id', btn.dataset.deleteSlot);
-      if(error){ toast('Hiba a törléskor: ' + error.message); return; }
+      if(error){ toast('Hiba a törléskor: ' + hibaUzenet(error)); return; }
       toast('Időpont törölve.'); await refreshDB(); boot();
     });
   });
@@ -2346,7 +2368,7 @@ function attachViewHandlers(user, tab){
   root.querySelectorAll('[data-delete-vat]').forEach(btn=>{
     btn.addEventListener('click', async ()=>{
       const { error } = await sb.from('vat_rates').delete().eq('id', btn.dataset.deleteVat);
-      if(error){ toast('Hiba: ' + error.message); return; }
+      if(error){ toast('Hiba: ' + hibaUzenet(error)); return; }
       toast('Áfakulcs törölve.'); await refreshDB(); boot();
     });
   });
@@ -2366,7 +2388,7 @@ function attachViewHandlers(user, tab){
     const phone = document.getElementById('profPhone').value.trim();
     if(!name){ toast('A név nem lehet üres.'); return; }
     const { error } = await sb.from('profiles').update({ name, phone }).eq('id', user.id);
-    if(error){ toast('Hiba: ' + error.message); return; }
+    if(error){ toast('Hiba: ' + hibaUzenet(error)); return; }
     toast('Adatok mentve.'); await loadProfile(user.id); await refreshDB(); boot();
   });
 
@@ -2378,7 +2400,7 @@ function attachViewHandlers(user, tab){
       const billing = readBillingForm('prof');
       if(!billing) return;
       const { error } = await sb.from('profiles').update(billing).eq('id', user.id);
-      if(error){ toast('Hiba: ' + error.message); return; }
+      if(error){ toast('Hiba: ' + hibaUzenet(error)); return; }
       toast('Számlázási adatok mentve.'); await refreshDB(); boot();
     });
   }
@@ -2399,7 +2421,7 @@ function attachViewHandlers(user, tab){
   root.querySelectorAll('[data-assign-parent]').forEach(btn=>{
     btn.addEventListener('click', async ()=>{
       const { error } = await sb.from('therapist_clients').insert({ therapist_id: user.id, parent_id: btn.dataset.assignParent });
-      if(error){ toast('Hiba: ' + error.message); return; }
+      if(error){ toast('Hiba: ' + hibaUzenet(error)); return; }
       toast('Hozzád rendelve.'); await refreshDB(); boot();
     });
   });
@@ -2409,7 +2431,7 @@ function attachViewHandlers(user, tab){
       if(!a){ toast('Ez a szülő a saját órájára való foglalás miatt látszik, nem hozzárendelés miatt.'); return; }
       if(!confirm('Biztosan leválasztod magadról ezt a szülőt?')) return;
       const { error } = await sb.from('therapist_clients').delete().eq('id', a.id);
-      if(error){ toast('Hiba: ' + error.message); return; }
+      if(error){ toast('Hiba: ' + hibaUzenet(error)); return; }
       toast('Leválasztva.'); await refreshDB(); boot();
     });
   });
@@ -2466,7 +2488,7 @@ function attachViewHandlers(user, tab){
   root.querySelectorAll('[data-mark-paid]').forEach(btn=>{
     btn.addEventListener('click', async ()=>{
       const { error } = await sb.from('bookings').update({ status:'confirmed' }).eq('id', btn.dataset.markPaid);
-      if(error){ toast('Hiba: ' + error.message); return; }
+      if(error){ toast('Hiba: ' + hibaUzenet(error)); return; }
       toast('Foglalás visszaigazolva fizetettként.'); await refreshDB(); boot();
     });
   });
@@ -2479,7 +2501,7 @@ function attachViewHandlers(user, tab){
       name: document.getElementById('childName').value.trim(),
       birth_date: document.getElementById('childBirth').value,
     });
-    if(error){ toast('Hiba: ' + error.message); return; }
+    if(error){ toast('Hiba: ' + hibaUzenet(error)); return; }
     toast('Gyermek hozzáadva.'); await refreshDB(); boot();
   });
 
@@ -2499,7 +2521,7 @@ function attachViewHandlers(user, tab){
     e.preventDefault();
     const displayName = document.getElementById('displayNameInput').value.trim();
     const { error } = await sb.from('therapist_details').upsert({ id: user.id, display_name: displayName });
-    if(error){ toast('Hiba: ' + error.message); return; }
+    if(error){ toast('Hiba: ' + hibaUzenet(error)); return; }
     toast('Megjelenítési név mentve.'); await refreshDB(); boot();
   });
 
@@ -2513,7 +2535,7 @@ function attachViewHandlers(user, tab){
       admin_only: false,
       therapist_id: user.id,
     });
-    if(error){ toast('Hiba: ' + error.message); return; }
+    if(error){ toast('Hiba: ' + hibaUzenet(error)); return; }
     toast('Foglalkozás típus felvéve — most már választható az óra kiírásánál.'); await refreshDB(); boot();
   });
 
@@ -2609,12 +2631,7 @@ function attachViewHandlers(user, tab){
       return;
     }
     const { error } = await sb.from('slots').insert(newSlots);
-    if(error){
-      // Az adatbázis ütközésvédelme magyarul üzen — azt mutatjuk, nem a nyers hibát.
-      const m = error.message || '';
-      toast(/már van (foglalkozás|órája)/.test(m) ? m : 'Hiba: ' + m);
-      return;
-    }
+    if(error){ toast(hibaUzenet(error)); return; }
     toast(recurCount>1 ? `${recurCount} időpont meghirdetve (heti ismétlődéssel).` : 'Időpont meghirdetve.');
     await refreshDB(); boot();
   });
@@ -2639,7 +2656,7 @@ function attachViewHandlers(user, tab){
       user_id: child.parentId, child_id: childId, type, remaining: type, expires_at: expiresAt,
       price: parseInt(document.getElementById('pkgPrice').value,10) || 0,
     });
-    if(error){ toast('Hiba: ' + error.message); return; }
+    if(error){ toast('Hiba: ' + hibaUzenet(error)); return; }
     toast('Bérlet hozzáadva.'); await refreshDB(); boot();
   });
 
